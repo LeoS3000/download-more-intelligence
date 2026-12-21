@@ -1,9 +1,10 @@
-"""Automatischer Download & Drive-Cache für Engine-Binaries und Testmodelle in Google Colab.
+"""Automatischer Download, NVMe-Runtime-Entpackung & Drive-Archiv-Cache für Google Colab.
 
-Wird direkt aus full_run_colab.ipynb (Zelle 2b) aufgerufen:
-- Zeigt zuerst an, welche Binaries & Modelle bereits auf Google Drive liegen.
-- Lädt/baut nur die ausgewählten Engines und speichert sie persistent in:
-    /content/drive/MyDrive/forschungsmethoden_engines/
+Wichtig (Google Drive FUSE):
+- /content/drive/MyDrive/... unterstützt oft weder UNIX-Symlinks noch das Execute-Bit (+x) zuverlässig.
+- Deshalb werden alle Binaries auf der schnellen lokalen NVMe-SSD (/tmp/engine_runtime/) entpackt/gebaut
+  und als kompakte Archive in Google Drive (/content/drive/MyDrive/forschungsmethoden_engines/archives/)
+  gecacht. Beim nächsten Colab-Start werden sie in wenigen Sekunden wiederhergestellt.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ if __package__ in (None, ""):
 from engines.ninfer_adapter import build_extract_shell_cmd, select_ninfer_archive_parts
 
 DEFAULT_CACHE_DIR = Path("/content/drive/MyDrive/forschungsmethoden_engines")
+DEFAULT_RUNTIME_DIR = Path("/tmp/engine_runtime")
 DEFAULT_OLD_MODELS_DIR = Path("/content/drive/MyDrive/forschungsmethoden_models")
 
 # Kuratierte, verifizierte Modell-Repos für Phase A (Engine-Battle)
@@ -42,7 +44,7 @@ RECOMMENDED_MODELS: dict[str, dict[str, Any]] = {
     },
     "Inkling-2-Mini": {
         "repo": "bartowski/Inkling-2-Mini-GGUF",
-        "note": "Phase A für tinycoder (TINYCODER_INKLING_GPU=1) / llama.cpp / ik_llama",
+        "note": "Phase A für llama.cpp / ik_llama / optional tinycoder",
         "allow_patterns": ["*Q4_K_M*.gguf", "*Q4_K*.gguf"],
     },
     "Qwen3.5-9B": {
@@ -53,16 +55,65 @@ RECOMMENDED_MODELS: dict[str, dict[str, Any]] = {
 }
 
 
-def scan_drive_status(cache_dir: Path, extra_model_dirs: list[Path] | None = None) -> dict[str, Any]:
-    """Prüft, welche Binaries und Modelle bereits auf Google Drive vorhanden sind."""
-    bin_dir = cache_dir / "bin"
+def _runtime_bin_dir(runtime_dir: Path = DEFAULT_RUNTIME_DIR) -> Path:
+    d = runtime_dir / "bin"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _run_checked(cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None) -> None:
+    """Führt einen Subprozess aus und gibt bei Fehlern stdout/stderr sichtbar in Colab aus."""
+    res = subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True)
+    if res.returncode != 0:
+        out_tail = "\n".join((res.stdout or "").splitlines()[-40:])
+        err_tail = "\n".join((res.stderr or "").splitlines()[-40:])
+        raise RuntimeError(
+            f"Befehl fehlgeschlagen (rc={res.returncode}): {' '.join(cmd)}\n"
+            f"--- STDOUT ---\n{out_tail}\n--- STDERR ---\n{err_tail}"
+        )
+
+
+def _archive_path(cache_dir: Path, name: str) -> Path:
+    arch_dir = cache_dir / "archives"
+    arch_dir.mkdir(parents=True, exist_ok=True)
+    return arch_dir / f"{name}.tar.gz"
+
+
+def _pack_to_drive(src_dir: Path, arch_file: Path) -> None:
+    tmp_arch = Path(f"/tmp/{arch_file.name}")
+    with tarfile.open(tmp_arch, "w:gz") as tar:
+        tar.add(src_dir, arcname=src_dir.name)
+    shutil.copy2(tmp_arch, arch_file)
+    tmp_arch.unlink(missing_ok=True)
+
+
+def _restore_from_drive(arch_file: Path, dest_parent: Path) -> bool:
+    if not arch_file.exists():
+        return False
+    dest_parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(arch_file, "r:gz") as tar:
+        tar.extractall(dest_parent)
+    return True
+
+
+def scan_drive_status(
+    cache_dir: Path,
+    extra_model_dirs: list[Path] | None = None,
+    runtime_dir: Path = DEFAULT_RUNTIME_DIR,
+) -> dict[str, Any]:
+    """Prüft lokal ausführbare Binaries (/tmp/engine_runtime/bin) sowie Drive-Archive & Modelle."""
+    bin_dir = runtime_dir / "bin"
+    arch_dir = cache_dir / "archives"
+    checks = {
+        "strata": (bin_dir / "strata", arch_dir / "strata.tar.gz"),
+        "ninfer": (bin_dir / "ninfer-serve", arch_dir / "ninfer.tar.gz"),
+        "ik_llama": (bin_dir / "ik-llama-server", arch_dir / "ik_llama.tar.gz"),
+        "exllamav3": (bin_dir / "tabbyAPI", arch_dir / "tabbyAPI.tar.gz"),
+        "llama_cpp": (bin_dir / "llama-server", arch_dir / "llama_cpp.tar.gz"),
+    }
     engines = {
-        "strata": (bin_dir / "strata").exists(),
-        "ninfer": (bin_dir / "ninfer-serve").exists(),
-        "tinycoder": (bin_dir / "tinycoder-openai").exists(),
-        "ik_llama": (bin_dir / "ik-llama-server").exists(),
-        "exllamav3": (bin_dir / "tabbyAPI").exists(),
-        "llama_cpp": (bin_dir / "llama-server").exists(),
+        name: ("ready" if local.exists() else ("cached_on_drive" if arch.exists() else False))
+        for name, (local, arch) in checks.items()
     }
     search_dirs = [cache_dir / "models", DEFAULT_OLD_MODELS_DIR, *(extra_model_dirs or [])]
     found_models: dict[str, str] = {}
@@ -74,7 +125,7 @@ def scan_drive_status(cache_dir: Path, extra_model_dirs: list[Path] | None = Non
                 continue
             if entry.is_dir() or entry.suffix in (".gguf", ".strata"):
                 found_models.setdefault(entry.name, str(entry))
-    return {"engines": engines, "models": found_models}
+    return {"engines": engines, "models": found_models, "runtime_bin_dir": str(bin_dir)}
 
 
 def _download_stream(url: str, dest: Path) -> None:
@@ -86,33 +137,57 @@ def _download_stream(url: str, dest: Path) -> None:
                 fh.write(chunk)
 
 
-def install_strata(cache_dir: Path) -> Path:
-    bin_dir = cache_dir / "bin"
-    data_dir = cache_dir / "strata_data"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    data_dir.mkdir(parents=True, exist_ok=True)
+def install_strata(cache_dir: Path, runtime_dir: Path = DEFAULT_RUNTIME_DIR) -> Path:
+    bin_dir = _runtime_bin_dir(runtime_dir)
+    strata_root = runtime_dir / "strata_data"
     target = bin_dir / "strata"
+    arch = _archive_path(cache_dir, "strata")
     if target.exists():
-        print(f"  [OK] strata bereits gecacht: {target}")
+        print(f"  [OK] strata bereit: {target}")
         return target
+    if _restore_from_drive(arch, runtime_dir):
+        found = list(strata_root.rglob("bin/strata"))
+        if found:
+            found[0].chmod(0o755)
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            target.symlink_to(found[0])
+            print(f"  [OK] strata aus Drive-Archiv wiederhergestellt -> {target}")
+            return target
+    strata_root.mkdir(parents=True, exist_ok=True)
     installer = Path("/tmp/strata_install.sh")
     print("Lade Strata install.sh von Niko1221/Strata...")
     _download_stream("https://github.com/Niko1221/Strata/releases/latest/download/install.sh", installer)
     env = dict(os.environ)
-    env["STRATA_DATA_DIR"] = str(data_dir)
+    env["STRATA_DATA_DIR"] = str(strata_root)
     env["STRATA_BIN_DIR"] = str(bin_dir)
-    subprocess.run(["sh", str(installer)], env=env, check=True)
-    print(f"  [DONE] strata installiert -> {target}")
+    _run_checked(["sh", str(installer)], env=env)
+    _pack_to_drive(strata_root, arch)
+    print(f"  [DONE] strata installiert & auf Drive archiviert -> {target}")
     return target
 
 
-def install_ninfer(cache_dir: Path, prefer_cuda: str = "12.9") -> Path:
-    bin_dir = cache_dir / "bin"
-    unpack_dir = cache_dir / "builds" / "ninfer"
+def install_ninfer(
+    cache_dir: Path,
+    prefer_cuda: str = "12.9",
+    runtime_dir: Path = DEFAULT_RUNTIME_DIR,
+) -> Path:
+    bin_dir = _runtime_bin_dir(runtime_dir)
+    unpack_dir = runtime_dir / "ninfer"
     target = bin_dir / "ninfer-serve"
+    arch = _archive_path(cache_dir, "ninfer")
     if target.exists():
-        print(f"  [OK] ninfer-serve bereits gecacht: {target}")
+        print(f"  [OK] ninfer-serve bereit: {target}")
         return target
+    if _restore_from_drive(arch, runtime_dir):
+        found = list(unpack_dir.rglob("ninfer-serve"))
+        if found:
+            found[0].chmod(0o755)
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            target.symlink_to(found[0])
+            print(f"  [OK] ninfer-serve aus Drive-Archiv wiederhergestellt -> {target}")
+            return target
     print("Frage neuestes iamwavecut/ninfer-all Release ab...")
     resp = httpx.get(
         "https://api.github.com/repos/iamwavecut/ninfer-all/releases/latest",
@@ -125,6 +200,7 @@ def install_ninfer(cache_dir: Path, prefer_cuda: str = "12.9") -> Path:
     if not parts:
         raise RuntimeError(f"Kein passendes Linux-sm75-Archiv in Release {rel.get('tag_name')} gefunden.")
     dl_dir = Path("/tmp/ninfer_dl")
+    shutil.rmtree(dl_dir, ignore_errors=True)
     dl_dir.mkdir(parents=True, exist_ok=True)
     local_parts: list[str] = []
     for a in parts:
@@ -134,28 +210,39 @@ def install_ninfer(cache_dir: Path, prefer_cuda: str = "12.9") -> Path:
         local_parts.append(str(dest))
     shutil.rmtree(unpack_dir, ignore_errors=True)
     cmd = build_extract_shell_cmd(local_parts, str(unpack_dir))
-    print("  Entpacke .tar.zst Split-Archiv nach Drive...")
-    subprocess.run(["bash", "-lc", cmd], check=True)
+    print("  Entpacke .tar.zst Split-Archiv auf lokale NVMe...")
+    _run_checked(["bash", "-lc", cmd])
     found = list(unpack_dir.rglob("ninfer-serve"))
     if not found:
         raise FileNotFoundError(f"ninfer-serve nicht in {unpack_dir} gefunden.")
     found[0].chmod(0o755)
-    bin_dir.mkdir(parents=True, exist_ok=True)
     if target.is_symlink() or target.exists():
         target.unlink()
     target.symlink_to(found[0])
     shutil.rmtree(dl_dir, ignore_errors=True)
+    print("  Archiviere ninfer auf Google Drive für zukünftige Sessions...")
+    _pack_to_drive(unpack_dir, arch)
     print(f"  [DONE] ninfer-serve ({rel.get('tag_name')}) -> {target}")
     return target
 
 
-def install_llama_cpp(cache_dir: Path) -> Path:
-    bin_dir = cache_dir / "bin"
-    unpack_dir = cache_dir / "builds" / "llama_cpp"
+def install_llama_cpp(cache_dir: Path, runtime_dir: Path = DEFAULT_RUNTIME_DIR) -> Path:
+    bin_dir = _runtime_bin_dir(runtime_dir)
+    unpack_dir = runtime_dir / "llama_cpp"
     target = bin_dir / "llama-server"
+    arch = _archive_path(cache_dir, "llama_cpp")
     if target.exists():
-        print(f"  [OK] llama-server bereits gecacht: {target}")
+        print(f"  [OK] llama-server bereit: {target}")
         return target
+    if _restore_from_drive(arch, runtime_dir):
+        found = list(unpack_dir.rglob("llama-server"))
+        if found:
+            found[0].chmod(0o755)
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            target.symlink_to(found[0])
+            print(f"  [OK] llama-server aus Drive-Archiv wiederhergestellt -> {target}")
+            return target
     print("Frage neuestes b*-Release von ggml-org/llama.cpp ab...")
     resp = httpx.get(
         "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15",
@@ -181,6 +268,7 @@ def install_llama_cpp(cache_dir: Path) -> Path:
     shutil.rmtree(unpack_dir, ignore_errors=True)
     unpack_dir.mkdir(parents=True, exist_ok=True)
     dl_dir = Path("/tmp/llama_dl")
+    shutil.rmtree(dl_dir, ignore_errors=True)
     dl_dir.mkdir(parents=True, exist_ok=True)
     for a in chosen_assets:
         dest = dl_dir / a["name"]
@@ -192,56 +280,69 @@ def install_llama_cpp(cache_dir: Path) -> Path:
     if not found:
         raise FileNotFoundError(f"llama-server nicht in {unpack_dir} gefunden.")
     found[0].chmod(0o755)
-    bin_dir.mkdir(parents=True, exist_ok=True)
     if target.is_symlink() or target.exists():
         target.unlink()
     target.symlink_to(found[0])
     shutil.rmtree(dl_dir, ignore_errors=True)
+    print("  Archiviere llama.cpp auf Google Drive für zukünftige Sessions...")
+    _pack_to_drive(unpack_dir, arch)
     print(f"  [DONE] llama-server ({chosen_rel.get('tag_name')}) -> {target}")
     return target
 
 
-def build_ik_llama(cache_dir: Path) -> Path:
-    bin_dir = cache_dir / "bin"
+def build_ik_llama(cache_dir: Path, runtime_dir: Path = DEFAULT_RUNTIME_DIR) -> Path:
+    bin_dir = _runtime_bin_dir(runtime_dir)
     target = bin_dir / "ik-llama-server"
+    arch = _archive_path(cache_dir, "ik_llama")
     if target.exists():
-        print(f"  [OK] ik-llama-server bereits gecacht: {target}")
+        print(f"  [OK] ik-llama-server bereit: {target}")
         return target
+    unpack_dir = runtime_dir / "ik_llama"
+    if _restore_from_drive(arch, runtime_dir):
+        built = unpack_dir / "ik-llama-server"
+        if built.exists():
+            built.chmod(0o755)
+            shutil.copy2(built, target)
+            print(f"  [OK] ik-llama-server aus Drive-Archiv wiederhergestellt -> {target}")
+            return target
     src_dir = Path("/tmp/ik_llama_src")
     build_dir = Path("/tmp/ik_llama_build")
     shutil.rmtree(src_dir, ignore_errors=True)
     print("Klone & kompiliere ikawrakow/ik_llama.cpp (CUDA sm_75, ~4-8 min einmalig)...")
-    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/ikawrakow/ik_llama.cpp.git", str(src_dir)], check=True)
-    subprocess.run(
-        [
-            "cmake", "-S", str(src_dir), "-B", str(build_dir), "-G", "Ninja",
-            "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=75", "-DCMAKE_BUILD_TYPE=Release",
-        ],
-        check=True,
-    )
-    subprocess.run(["cmake", "--build", str(build_dir), "--target", "llama-server", "-j"], check=True)
+    _run_checked(["git", "clone", "--depth", "1", "https://github.com/ikawrakow/ik_llama.cpp.git", str(src_dir)])
+    _run_checked([
+        "cmake", "-S", str(src_dir), "-B", str(build_dir), "-G", "Ninja",
+        "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=75", "-DCMAKE_BUILD_TYPE=Release",
+    ])
+    _run_checked(["cmake", "--build", str(build_dir), "--target", "llama-server", "-j"])
     built = build_dir / "bin" / "llama-server"
     if not built.exists():
         found = list(build_dir.rglob("llama-server"))
         if not found:
             raise FileNotFoundError("Gebautes ik_llama llama-server nicht gefunden.")
         built = found[0]
-    bin_dir.mkdir(parents=True, exist_ok=True)
+    unpack_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, unpack_dir / "ik-llama-server")
     shutil.copy2(built, target)
     target.chmod(0o755)
-    print(f"  [DONE] ik-llama-server -> {target}")
+    _pack_to_drive(unpack_dir, arch)
+    print(f"  [DONE] ik-llama-server gebaut & auf Drive archiviert -> {target}")
     return target
 
 
-def install_exllamav3(cache_dir: Path) -> Path:
-    tabby_dir = cache_dir / "bin" / "tabbyAPI"
+def install_exllamav3(cache_dir: Path, runtime_dir: Path = DEFAULT_RUNTIME_DIR) -> Path:
+    bin_dir = _runtime_bin_dir(runtime_dir)
+    tabby_dir = bin_dir / "tabbyAPI"
+    arch = _archive_path(cache_dir, "tabbyAPI")
     print("Installiere ExLlamaV3 Python-Paket...")
-    subprocess.run(["pip", "install", "-q", "exllamav3"], check=True)
+    _run_checked(["pip", "install", "-q", "exllamav3"])
     if not tabby_dir.exists():
-        print("Klone theroyallab/tabbyAPI nach Drive...")
-        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/theroyallab/tabbyAPI.git", str(tabby_dir)], check=True)
-    else:
-        print(f"  [OK] tabbyAPI bereits gecacht: {tabby_dir}")
+        if _restore_from_drive(arch, bin_dir):
+            print(f"  [OK] tabbyAPI aus Drive-Archiv wiederhergestellt: {tabby_dir}")
+        else:
+            print("Klone theroyallab/tabbyAPI...")
+            _run_checked(["git", "clone", "--depth", "1", "https://github.com/theroyallab/tabbyAPI.git", str(tabby_dir)])
+            _pack_to_drive(tabby_dir, arch)
     return tabby_dir
 
 
@@ -272,11 +373,11 @@ def download_hf_model(model_key: str, cache_dir: Path) -> Path:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Lädt/prüft Engine-Binaries & Modelle auf Google Drive.")
+    p = argparse.ArgumentParser(description="Lädt/prüft Engine-Binaries (NVMe + Drive-Archiv) & Modelle.")
     p.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR)
     p.add_argument("--scan-only", action="store_true")
-    p.add_argument("--engines", type=str, default="", help="Komma-getrennt: strata,ninfer,llama_cpp,ik_llama,exllamav3")
-    p.add_argument("--models", type=str, default="", help="Komma-getrennte Keys aus RECOMMENDED_MODELS")
+    p.add_argument("--engines", type=str, default="")
+    p.add_argument("--models", type=str, default="")
     args = p.parse_args()
 
     if args.scan_only:
@@ -293,7 +394,7 @@ def main() -> None:
     }
     for e in [x.strip().lower() for x in args.engines.split(",") if x.strip()]:
         if e not in installers:
-            print(f"  [HINWEIS] Engine '{e}' muss manuell gebaut werden (tinycoder: GCC>=13, CMake>=3.26, Go>=1.22).")
+            print(f"  [HINWEIS] Engine '{e}' wird übersprungen.")
             continue
         installers[e]()
     for m in [x.strip() for x in args.models.split(",") if x.strip()]:
