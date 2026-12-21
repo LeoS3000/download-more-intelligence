@@ -1,0 +1,154 @@
+"""Gemeinsame Basis für alle lokalen T4-Inference-Engine-Adapter."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+
+@dataclass
+class EngineSpec:
+    """Konfiguration für einen einzelnen Engine-x-Modell-Lauf."""
+
+    engine: str
+    model_id: str
+    model_path: str
+    port: int = 8080
+    context_size: int = 32768
+    lane: str = "lane1_single_turn"
+    arm: str = "default"
+    ple_gguf: str | None = None
+    loop_adapter: str | None = None
+    extra_env: dict[str, str] = field(default_factory=dict)
+    extra_args: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ServerHandle:
+    """Laufender lokaler OpenAI-kompatibler Server-Prozess."""
+
+    engine: str
+    version: str
+    base_url: str
+    api_model: str
+    flags: str
+    process: subprocess.Popen[Any] | None
+    log_path: Path | None = None
+
+    @property
+    def pid(self) -> int:
+        return self.process.pid if self.process is not None else 0
+
+    def stop(self, timeout_s: float = 15.0) -> None:
+        if self.process is None or self.process.poll() is not None:
+            return
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=5.0)
+
+
+def wait_for_openai_health(
+    base_url: str,
+    timeout_s: float = 300.0,
+    proc: subprocess.Popen[Any] | None = None,
+    log_path: Path | None = None,
+) -> list[str]:
+    """Wartet bis /v1/models antwortet und gibt die gemeldeten Model-IDs zurück."""
+    url = base_url.rstrip("/") + "/models"
+    deadline = time.time() + timeout_s
+    last_err = ""
+    while time.time() < deadline:
+        if proc is not None and proc.poll() is not None:
+            tail = ""
+            if log_path and log_path.exists():
+                tail = "\n".join(log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-25:])
+            raise RuntimeError(f"Server vorzeitig beendet (rc={proc.returncode}). Log:\n{tail}")
+        try:
+            resp = httpx.get(url, timeout=5.0)
+            if resp.status_code == 200:
+                data = resp.json().get("data", [])
+                return [str(m.get("id", "")) for m in data if isinstance(m, dict)]
+        except Exception as exc:
+            last_err = str(exc)
+        time.sleep(2.0)
+    raise TimeoutError(f"Server nicht erreichbar unter {url} nach {timeout_s}s ({last_err})")
+
+
+class EngineAdapter(ABC):
+    """Abstrakter Adapter für Start/Kommando-Erzeugung einer lokalen Engine."""
+
+    name: str = "base"
+    default_version: str = "unknown"
+
+    def __init__(self, bin_dir: Path | None = None, log_dir: Path | None = None) -> None:
+        self.bin_dir = bin_dir or Path("/content/drive/MyDrive/forschungsmethoden_engines/bin")
+        self.log_dir = log_dir or Path("/content/drive/MyDrive/forschungsmethoden_engines/logs")
+
+    def validate_spec(self, spec: EngineSpec) -> tuple[bool, str]:
+        """Gibt (ok, grund) zurück. Ermöglicht sauberes Überspringen nicht unterstützter Kombis."""
+        return True, ""
+
+    @abstractmethod
+    def build_command(self, spec: EngineSpec) -> tuple[list[str], dict[str, str], str]:
+        """Erzeugt (cmd_list, env_overrides, flags_summary)."""
+
+    def start(self, spec: EngineSpec, wait_timeout_s: float = 360.0) -> ServerHandle:
+        ok, reason = self.validate_spec(spec)
+        if not ok:
+            raise ValueError(f"[{self.name}] Übersprungen: {reason}")
+        cmd, env_ovr, flags = self.build_command(spec)
+        env = dict(os.environ)
+        env.update(env_ovr)
+        env.update(spec.extra_env)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        safe_arm = "".join(c if c.isalnum() or c in "-_." else "_" for c in f"{self.name}_{spec.model_id}_{spec.arm}")
+        log_path = self.log_dir / f"{safe_arm}.log"
+        log_fh = log_path.open("w", encoding="utf-8")
+        proc = subprocess.Popen(cmd, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+        base_url = f"http://127.0.0.1:{spec.port}/v1"
+        models = wait_for_openai_health(base_url, timeout_s=wait_timeout_s, proc=proc, log_path=log_path)
+        api_model = models[0] if models else spec.model_id
+        return ServerHandle(
+            engine=self.name,
+            version=self.default_version,
+            base_url=base_url,
+            api_model=api_model,
+            flags=flags,
+            process=proc,
+            log_path=log_path,
+        )
+
+
+def get_adapter(name: str, bin_dir: Path | None = None, log_dir: Path | None = None) -> EngineAdapter:
+    from .exllamav3_adapter import ExLlamaV3Adapter
+    from .ik_llama_adapter import IkLlamaAdapter
+    from .llama_cpp_adapter import LlamaCppAdapter
+    from .ninfer_adapter import NinferAdapter
+    from .strata_adapter import StrataAdapter
+    from .tinycoder_adapter import TinyCoderAdapter
+
+    registry: dict[str, type[EngineAdapter]] = {
+        "strata": StrataAdapter,
+        "ninfer": NinferAdapter,
+        "ninfer-all": NinferAdapter,
+        "tinycoder": TinyCoderAdapter,
+        "ik_llama": IkLlamaAdapter,
+        "ik_llama.cpp": IkLlamaAdapter,
+        "exllamav3": ExLlamaV3Adapter,
+        "llama_cpp": LlamaCppAdapter,
+        "llama.cpp": LlamaCppAdapter,
+    }
+    key = name.strip().lower()
+    if key not in registry:
+        raise ValueError(f"Unbekannte Engine: {name}. Erlaubt: {sorted(registry)}")
+    return registry[key](bin_dir=bin_dir, log_dir=log_dir)

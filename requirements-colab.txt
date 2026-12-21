@@ -1,0 +1,16 @@
+datasets
+huggingface-hub
+pandas
+pyarrow
+numpy
+scipy
+matplotlib
+pydantic
+httpx
+requests
+openai
+python-dotenv
+tiktoken
+tqdm
+ipywidgets
+pytest

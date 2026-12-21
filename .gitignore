@@ -1,0 +1,35 @@
+# Virtualenvs & Secrets (NEVER commit!)
+.venv/
+.env
+.env.*
+!.env.example
+
+# Python / Jupyter caches
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+
+# Datasets, checkpoints, raw logs & large artifacts (stored on Google Drive)
+data/*
+!data/.gitkeep
+results/*
+!results/.gitkeep
+logs/
+engines_cache/
+*.zip
+*.tar
+*.tar.*
+*.zst
+*.zst.*
+*.gguf
+*.strata
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.parquet
+*.json.gz

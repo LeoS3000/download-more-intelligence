@@ -1,0 +1,21 @@
+[project]
+name = "forschungsmethoden-llm-benchmark"
+version = "0.1.0"
+description = "Benchmarking-Umgebung für lokale vs. serverseitige Sprachmodelle auf dokumentengestützten Büroaufgaben"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "google-colab-cli",
+    "datasets",
+    "pandas",
+    "numpy",
+    "scipy",
+    "matplotlib",
+    "seaborn",
+    "openai",
+    "httpx",
+    "pydantic",
+    "python-dotenv",
+    "tiktoken",
+    "tqdm",
+]
