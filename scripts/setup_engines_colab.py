@@ -303,6 +303,8 @@ def build_ik_llama(cache_dir: Path, runtime_dir: Path = DEFAULT_RUNTIME_DIR) -> 
         if built.exists():
             built.chmod(0o755)
             shutil.copy2(built, target)
+            for so_file in unpack_dir.glob("*.so*"):
+                shutil.copy2(so_file, bin_dir / so_file.name)
             print(f"  [OK] ik-llama-server aus Drive-Archiv wiederhergestellt -> {target}")
             return target
     src_dir = Path("/tmp/ik_llama_src")
@@ -323,6 +325,11 @@ def build_ik_llama(cache_dir: Path, runtime_dir: Path = DEFAULT_RUNTIME_DIR) -> 
         built = found[0]
     unpack_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(built, unpack_dir / "ik-llama-server")
+    # Gemeinsame Bibliotheken (z. B. src/libllama.so, examples/mtmd/libmtmd.so, ggml/src/libggml*.so) mitkopieren & archivieren
+    for so_file in build_dir.rglob("*.so*"):
+        if so_file.is_file():
+            shutil.copy2(so_file, unpack_dir / so_file.name)
+            shutil.copy2(so_file, bin_dir / so_file.name)
     shutil.copy2(built, target)
     target.chmod(0o755)
     _pack_to_drive(unpack_dir, arch)
@@ -343,6 +350,18 @@ def install_exllamav3(cache_dir: Path, runtime_dir: Path = DEFAULT_RUNTIME_DIR) 
             print("Klone theroyallab/tabbyAPI...")
             _run_checked(["git", "clone", "--depth", "1", "https://github.com/theroyallab/tabbyAPI.git", str(tabby_dir)])
             _pack_to_drive(tabby_dir, arch)
+    _run_checked([
+        "pip", "install", "-q", "--no-deps",
+        "fastapi-slim>=0.115", "ruamel.yaml", "uvicorn>=0.28.1", "loguru",
+        "sse-starlette>=2.2.0", "aiofiles", "aiohttp", "async_lru",
+        "httptools>=0.5.0", "uvloop", "psutil",
+    ])
+    # Kompiliertes exllamav3_ext aus Drive-Cache wiederherstellen, damit kein langer JIT-Rebuild nötig ist
+    ext_arch = _archive_path(cache_dir, "exllamav3_ext_cache")
+    torch_ext_dir = Path.home() / ".cache" / "torch_extensions"
+    if ext_arch.exists():
+        _restore_from_drive(ext_arch, torch_ext_dir.parent)
+        print(f"  [OK] exllamav3_ext Cache aus Drive wiederhergestellt: {torch_ext_dir}")
     return tabby_dir
 
 

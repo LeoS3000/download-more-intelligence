@@ -37,6 +37,7 @@ class IkLlamaAdapter(EngineAdapter):
             "-ngl",
             "99",
             "-fa",
+            "on",
             "-ctk",
             "q8_0",
             "-ctv",
@@ -45,5 +46,5 @@ class IkLlamaAdapter(EngineAdapter):
         if int(n_cpu_moe) > 0:
             cmd.extend(["--n-cpu-moe", str(n_cpu_moe)])
         cmd.extend(spec.extra_args)
-        flags = f"-ngl 99 -fa -ctk q8_0 -ctv q8_0 --n-cpu-moe {n_cpu_moe} -c {spec.context_size}"
+        flags = f"-ngl 99 -fa on -ctk q8_0 -ctv q8_0 --n-cpu-moe {n_cpu_moe} -c {spec.context_size}"
         return cmd, {}, flags

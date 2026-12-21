@@ -25,6 +25,7 @@ class EngineSpec:
     lane: str = "lane1_single_turn"
     arm: str = "default"
     ple_gguf: str | None = None
+    ngram_table: str | None = None
     loop_adapter: str | None = None
     extra_env: dict[str, str] = field(default_factory=dict)
     extra_args: list[str] = field(default_factory=list)
@@ -41,12 +42,18 @@ class ServerHandle:
     flags: str
     process: subprocess.Popen[Any] | None
     log_path: Path | None = None
+    stop_cmd: list[str] | None = None
 
     @property
     def pid(self) -> int:
         return self.process.pid if self.process is not None else 0
 
     def stop(self, timeout_s: float = 15.0) -> None:
+        if self.stop_cmd:
+            try:
+                subprocess.run(self.stop_cmd, check=False, timeout=timeout_s)
+            except Exception:
+                pass
         if self.process is None or self.process.poll() is not None:
             return
         self.process.terminate()
@@ -62,6 +69,7 @@ def wait_for_openai_health(
     timeout_s: float = 300.0,
     proc: subprocess.Popen[Any] | None = None,
     log_path: Path | None = None,
+    allow_zero_exit: bool = False,
 ) -> list[str]:
     """Wartet bis /v1/models antwortet und gibt die gemeldeten Model-IDs zurück."""
     url = base_url.rstrip("/") + "/models"
@@ -69,10 +77,11 @@ def wait_for_openai_health(
     last_err = ""
     while time.time() < deadline:
         if proc is not None and proc.poll() is not None:
-            tail = ""
-            if log_path and log_path.exists():
-                tail = "\n".join(log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-25:])
-            raise RuntimeError(f"Server vorzeitig beendet (rc={proc.returncode}). Log:\n{tail}")
+            if not (allow_zero_exit and proc.returncode == 0):
+                tail = ""
+                if log_path and log_path.exists():
+                    tail = "\n".join(log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-25:])
+                raise RuntimeError(f"Server vorzeitig beendet (rc={proc.returncode}). Log:\n{tail}")
         try:
             resp = httpx.get(url, timeout=5.0)
             if resp.status_code == 200:
@@ -107,7 +116,7 @@ class EngineAdapter(ABC):
     def build_command(self, spec: EngineSpec) -> tuple[list[str], dict[str, str], str]:
         """Erzeugt (cmd_list, env_overrides, flags_summary)."""
 
-    def start(self, spec: EngineSpec, wait_timeout_s: float = 360.0) -> ServerHandle:
+    def start(self, spec: EngineSpec, wait_timeout_s: float = 900.0) -> ServerHandle:
         ok, reason = self.validate_spec(spec)
         if not ok:
             raise ValueError(f"[{self.name}] Übersprungen: {reason}")
@@ -122,6 +131,11 @@ class EngineAdapter(ABC):
             lib_dirs = [str(resolved_dir)]
             if (resolved_dir / "lib").exists():
                 lib_dirs.append(str(resolved_dir / "lib"))
+            # Sibling cudart-Verzeichnisse (z. B. llama.cpp Release-Archiv) einbinden, sonst stiller CPU-Fallback
+            if resolved_dir.parent.exists():
+                for sib in sorted(resolved_dir.parent.glob("cudart*")):
+                    if sib.is_dir():
+                        lib_dirs.append(str(sib))
             prev_ld = env.get("LD_LIBRARY_PATH", "")
             env["LD_LIBRARY_PATH"] = ":".join(lib_dirs + ([prev_ld] if prev_ld else []))
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -130,7 +144,29 @@ class EngineAdapter(ABC):
         log_fh = log_path.open("w", encoding="utf-8")
         proc = subprocess.Popen(cmd, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
         base_url = f"http://127.0.0.1:{spec.port}/v1"
-        models = wait_for_openai_health(base_url, timeout_s=wait_timeout_s, proc=proc, log_path=log_path)
+        allow_zero = bool(getattr(self, "detached_launcher", False))
+        stop_cmd = self.build_stop_command(spec) if hasattr(self, "build_stop_command") else None
+        try:
+            models = wait_for_openai_health(
+                base_url,
+                timeout_s=wait_timeout_s,
+                proc=proc,
+                log_path=log_path,
+                allow_zero_exit=allow_zero,
+            )
+        except BaseException:
+            if stop_cmd:
+                try:
+                    subprocess.run(stop_cmd, check=False, timeout=15.0)
+                except Exception:
+                    pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            raise
         api_model = models[0] if models else spec.model_id
         return ServerHandle(
             engine=self.name,
@@ -140,6 +176,7 @@ class EngineAdapter(ABC):
             flags=flags,
             process=proc,
             log_path=log_path,
+            stop_cmd=stop_cmd,
         )
 
 

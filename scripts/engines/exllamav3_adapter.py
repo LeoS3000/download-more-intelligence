@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from .base import EngineAdapter, EngineSpec
 
 
@@ -17,6 +19,7 @@ class ExLlamaV3Adapter(EngineAdapter):
     def build_command(self, spec: EngineSpec) -> tuple[list[str], dict[str, str], str]:
         cache_mode = spec.extra_env.get("EXL3_CACHE_MODE", "Q8")
         tabby_dir = self.bin_dir / "tabbyAPI"
+        mp = Path(spec.model_path).resolve()
         cmd = [
             "python3",
             str(tabby_dir / "main.py"),
@@ -24,8 +27,12 @@ class ExLlamaV3Adapter(EngineAdapter):
             "127.0.0.1",
             "--port",
             str(spec.port),
+            "--disable-auth",
+            "true",
             "--model-dir",
-            spec.model_path,
+            str(mp.parent),
+            "--model-name",
+            mp.name,
             "--max-seq-len",
             str(spec.context_size),
             "--cache-mode",

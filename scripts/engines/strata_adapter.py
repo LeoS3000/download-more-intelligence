@@ -6,14 +6,28 @@ Unterstützt .strata-Packs sowie GGUF mit optionalem --ple-gguf (Shard 2).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .base import EngineAdapter, EngineSpec
 
 
+def _infer_strata_model_and_family(model_path: str) -> tuple[str | None, str | None]:
+    low = Path(model_path).name.lower()
+    if "qwen4-35b-a3b" in low or "qwen4" in low:
+        m = re.search(r"(gsq-rco-(?:iq\d+_[a-z]+|q\d+_k(?:_[a-z]+)?))", low)
+        if m:
+            return m.group(1), "qwen4-35b-a3b"
+    return None, None
+
+
 class StrataAdapter(EngineAdapter):
     name = "strata"
     default_version = "v0.2.36"
+    detached_launcher = True
+
+    def build_stop_command(self, spec: EngineSpec) -> list[str]:
+        return [str(self.bin_dir / "strata"), "launch", "--stop"]
 
     def validate_spec(self, spec: EngineSpec) -> tuple[bool, str]:
         if spec.lane == "legacy_2k":
@@ -29,7 +43,7 @@ class StrataAdapter(EngineAdapter):
             "launch",
             "--no-tui",
             "--yes",
-            "--model",
+            "--model-path",
             spec.model_path,
             "--port",
             str(spec.port),
@@ -39,11 +53,22 @@ class StrataAdapter(EngineAdapter):
             "int8",
             "--vision",
             "off",
+            "--tune",
+            "skip",
+            "--access",
+            "local",
+            "--mtp",
+            "off",
         ]
+        inferred_model, inferred_family = _infer_strata_model_and_family(spec.model_path)
+        if inferred_model:
+            cmd.extend(["--model", inferred_model])
+        if inferred_family:
+            cmd.extend(["--family", inferred_family])
         if spec.ple_gguf:
             cmd.extend(["--ple-gguf", spec.ple_gguf])
         cmd.extend(spec.extra_args)
-        flags = f"STRATA_SM75_PERF={sm75_perf} --kv int8 --vision off --context {spec.context_size}"
+        flags = f"STRATA_SM75_PERF={sm75_perf} --kv int8 --vision off --mtp off --context {spec.context_size}"
         return cmd, env, flags
 
     @staticmethod

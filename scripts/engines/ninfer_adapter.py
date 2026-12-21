@@ -70,13 +70,12 @@ class NinferAdapter(EngineAdapter):
         ngram_io = spec.extra_env.get("NINFER_NGRAM_IO", "buffered")
         cmd = [
             exe,
-            "--model",
             spec.model_path,
             "--host",
             "127.0.0.1",
             "--port",
             str(spec.port),
-            "--ctx-size",
+            "--max-context",
             str(spec.context_size),
             "--expert-residency",
             expert_res,
@@ -87,11 +86,13 @@ class NinferAdapter(EngineAdapter):
             "--kv-resident",
             "auto",
         ]
+        if spec.ngram_table:
+            cmd.extend(["--ngram-table", spec.ngram_table])
         if spec.loop_adapter:
             cmd.extend(["--loop-adapter", spec.loop_adapter])
         cmd.extend(spec.extra_args)
         flags = (
             f"--expert-residency {expert_res} --ngram-residency {ngram_res} "
-            f"--ngram-io {ngram_io} --kv-resident auto --ctx-size {spec.context_size}"
+            f"--ngram-io {ngram_io} --kv-resident auto --max-context {spec.context_size}"
         )
         return cmd, {}, flags
