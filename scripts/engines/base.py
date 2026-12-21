@@ -110,6 +110,15 @@ class EngineAdapter(ABC):
         env = dict(os.environ)
         env.update(env_ovr)
         env.update(spec.extra_env)
+        # Automatisch .so-Verzeichnisse aufgelöster Binaries (z. B. ninfer / llama.cpp auf Drive) einbinden
+        exe_path = Path(cmd[0])
+        if exe_path.exists():
+            resolved_dir = exe_path.resolve().parent
+            lib_dirs = [str(resolved_dir)]
+            if (resolved_dir / "lib").exists():
+                lib_dirs.append(str(resolved_dir / "lib"))
+            prev_ld = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = ":".join(lib_dirs + ([prev_ld] if prev_ld else []))
         self.log_dir.mkdir(parents=True, exist_ok=True)
         safe_arm = "".join(c if c.isalnum() or c in "-_." else "_" for c in f"{self.name}_{spec.model_id}_{spec.arm}")
         log_path = self.log_dir / f"{safe_arm}.log"
