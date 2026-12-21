@@ -33,8 +33,8 @@ DEFAULT_OLD_MODELS_DIR = Path("/content/drive/MyDrive/forschungsmethoden_models"
 RECOMMENDED_MODELS: dict[str, dict[str, Any]] = {
     "Qwen4-35B-A3B-GSQ-RCO": {
         "repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
-        "note": "Phase A Hauptmodell für Strata / ninfer-all / ik_llama / llama.cpp",
-        "allow_patterns": ["*.gguf", "*.json", "*.txt"],
+        "note": "Phase A Hauptmodell für Strata / ninfer-all / ik_llama / llama.cpp (Standard: Q4_K / IQ4_XS)",
+        "allow_patterns": ["*IQ4_XS*.gguf", "*Q4_K_M*.gguf", "*ple*.gguf", "*PLE*.gguf", "*.json", "*.txt"],
     },
     "Bonsai-2.5-Looped": {
         "repo": "WaveCut/Ternary-Bonsai-2.5-27B-PQ2_0-NInfer-v3",
@@ -44,8 +44,8 @@ RECOMMENDED_MODELS: dict[str, dict[str, Any]] = {
     },
     "Inkling-2-Mini": {
         "repo": "bartowski/Inkling-2-Mini-GGUF",
-        "note": "Phase A für llama.cpp / ik_llama / optional tinycoder",
-        "allow_patterns": ["*Q4_K_M*.gguf", "*Q4_K*.gguf"],
+        "note": "Phase A für llama.cpp / ik_llama / optional tinycoder (liegt evtl. schon in forschungsmethoden_models/inkling2-mini_q4)",
+        "allow_patterns": ["*Q4_K_M*.gguf"],
     },
     "Qwen3.5-9B": {
         "repo": "unsloth/Qwen3.5-9B-GGUF",
@@ -347,6 +347,8 @@ def install_exllamav3(cache_dir: Path, runtime_dir: Path = DEFAULT_RUNTIME_DIR) 
 
 
 def download_hf_model(model_key: str, cache_dir: Path) -> Path:
+    # Xet-Backend crasht bei großen Dateien auf Google Drive FUSE ("Background writer channel closed")
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     from huggingface_hub import snapshot_download
 
     if model_key not in RECOMMENDED_MODELS:
