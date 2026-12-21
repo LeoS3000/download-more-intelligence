@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from build_hard_qa_suite import (
+    _parse_avemio_row,
     extract_frames_wiki_urls,
     extract_wiki_title,
     filter_short2k_items,
@@ -55,3 +56,15 @@ def test_filter_short2k_items_strict_cap():
     out = filter_short2k_items(items, max_prompt_tokens=1600)
     assert len(out) == 2
     assert all(x["prompt_tokens_est"] <= 1600 for x in out)
+
+
+def test_parse_avemio_row_instruction_chosen_schema():
+    sys_p, ctx, q, ans = _parse_avemio_row({
+        "System": "Antworte anhand des Kontexts.",
+        "Instruction": "- Frage 1?\nKontext:\n'context': [{'id': 1, 'source': 'Text'}]",
+        "Chosen": "**Frage 1?**\nAntwort [[0]]",
+    })
+    assert sys_p == "Antworte anhand des Kontexts."
+    assert "Frage 1?" in q
+    assert "'context':" in ctx
+    assert "Antwort [[0]]" in ans

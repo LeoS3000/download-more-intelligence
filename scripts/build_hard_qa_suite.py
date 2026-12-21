@@ -491,7 +491,7 @@ def _build_financebench(n: int, rng: random.Random, data_dirs: list[Path], audit
     )
     items = []
     for idx, r in enumerate(rows[:n]):
-        ctx = _normalize_text(r.get("context") or r.get("evidence") or r.get("justification"))
+        ctx = _normalize_text(r.get("context") or r.get("evidence") or r.get("justification") or r.get("document"))
         q = _normalize_text(r.get("question"))
         ans = _normalize_text(r.get("answer"))
         if not q or not ans:
@@ -588,6 +588,26 @@ def _build_mmlu_pro(n: int, rng: random.Random, audit: dict[str, Any]) -> list[d
     return items
 
 
+def _parse_avemio_row(row: dict[str, Any]) -> tuple[str, str, str, str]:
+    """Extrahiert (system_prompt, context, question, answer) für beide avemio-Schemas."""
+    ctx = _normalize_text(row.get("context") or row.get("contexts") or row.get("documents"))
+    q = _normalize_text(row.get("question") or row.get("query"))
+    ans = _normalize_text(row.get("answer") or row.get("response") or row.get("ground_truth"))
+    sys_ovr = ""
+    if not (ctx and q and ans):
+        inst = _normalize_text(row.get("Instruction"))
+        chosen = _normalize_text(row.get("Chosen"))
+        sys_ovr = _normalize_text(row.get("System"))
+        if inst and "\nKontext:\n" in inst:
+            q_part, ctx_part = inst.split("\nKontext:\n", 1)
+            q = q or q_part.strip()
+            ctx = ctx or ctx_part.strip()
+        elif inst:
+            q = q or inst
+        ans = ans or chosen
+    return sys_ovr, ctx, q, ans
+
+
 def _build_avemio_hard(n: int, rng: random.Random, data_dirs: list[Path], audit: dict[str, Any]) -> list[dict[str, Any]]:
     local = _resolve_local_parquet(data_dirs, "avemio_german_rag_hard/all.parquet")
     if local is None:
@@ -596,28 +616,30 @@ def _build_avemio_hard(n: int, rng: random.Random, data_dirs: list[Path], audit:
     indices = list(range(len(df)))
     rng.shuffle(indices)
     audit["avemio_hard"] = {"eligible_pool": len(df), "source": str(local), "truncated": False}
-    sys_prompt = (
+    default_sys_prompt = (
         "Du bist ein präziser Unternehmensassistent. Antworte auf Deutsch ausschließlich anhand "
         "der bereitgestellten Kontextdokumente. Wenn eine Information fehlt, sage es explizit."
     )
     items = []
-    for idx in indices[:n]:
-        row = df.iloc[idx]
-        ctx = _normalize_text(row.get("context") or row.get("contexts") or row.get("documents"))
-        q = _normalize_text(row.get("question") or row.get("query"))
-        ans = _normalize_text(row.get("answer") or row.get("response") or row.get("ground_truth"))
+    for idx in indices:
+        if len(items) >= n:
+            break
+        row = df.iloc[idx].to_dict()
+        sys_ovr, ctx, q, ans = _parse_avemio_row(row)
+        if not q or not ans:
+            continue
         rid = str(row.get("id", idx))
         items.append(
             _make_item(
                 task_id=f"avemio_hard_{rid}",
                 task_group="avemio_hard",
                 language="DE",
-                system_prompt=sys_prompt,
-                user_prompt=f"Kontext:\n{ctx}\n\nFrage:\n{q}",
+                system_prompt=sys_ovr or default_sys_prompt,
+                user_prompt=f"Kontext:\n{ctx}\n\nFrage:\n{q}" if ctx else q,
                 reference_answer=ans,
                 eval_type="judge_ref",
                 source="avemio/German-RAG-LLM-HARD",
-                corpus_docs=[{"doc_id": f"avemio_{rid}", "title": "Dokument", "text": ctx}],
+                corpus_docs=[{"doc_id": f"avemio_{rid}", "title": "Dokument", "text": ctx or q}],
             )
         )
     return items
