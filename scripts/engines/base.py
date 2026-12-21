@@ -91,7 +91,14 @@ class EngineAdapter(ABC):
     default_version: str = "unknown"
 
     def __init__(self, bin_dir: Path | None = None, log_dir: Path | None = None) -> None:
-        self.bin_dir = bin_dir or Path("/content/drive/MyDrive/forschungsmethoden_engines/bin")
+        nvme_bin = Path("/tmp/engine_runtime/bin")
+        drive_bin = Path("/content/drive/MyDrive/forschungsmethoden_engines/bin")
+        if bin_dir is not None and bin_dir.exists() and any(bin_dir.iterdir()):
+            self.bin_dir = bin_dir
+        elif nvme_bin.exists():
+            self.bin_dir = nvme_bin
+        else:
+            self.bin_dir = bin_dir or drive_bin
         self.log_dir = log_dir or Path("/content/drive/MyDrive/forschungsmethoden_engines/logs")
 
     def validate_spec(self, spec: EngineSpec) -> tuple[bool, str]:

@@ -24,15 +24,15 @@ from run_benchmark import BenchmarkItem, query_vram_used_mb, read_linux_proc_tel
 
 # Standard-Phase-A-Matrix: Engine-Battle auf modernen Modellen (kein qwen4exp auf Legacy-2K!)
 PHASE_A_DEFAULT_MATRIX: list[dict[str, Any]] = [
-    {"engine": "strata", "model_id": "Qwen4-35B-A3B", "arm": "sm75_perf_on", "context_size": 32768, "extra_env": {"STRATA_SM75_PERF": "1"}},
-    {"engine": "strata", "model_id": "Qwen4-35B-A3B", "arm": "sm75_perf_off", "context_size": 32768, "extra_env": {"STRATA_SM75_PERF": "0"}},
+    {"engine": "strata", "model_id": "Qwen4-35B-A3B-GSQ-RCO", "arm": "sm75_perf_on", "context_size": 32768, "extra_env": {"STRATA_SM75_PERF": "1"}},
+    {"engine": "strata", "model_id": "Qwen4-35B-A3B-GSQ-RCO", "arm": "sm75_perf_off", "context_size": 32768, "extra_env": {"STRATA_SM75_PERF": "0"}},
     {"engine": "ninfer", "model_id": "Qwen4-35B-A3B-GSQ-RCO", "arm": "disk_ngram", "context_size": 32768, "extra_env": {"NINFER_EXPERT_RESIDENCY": "host", "NINFER_NGRAM_RESIDENCY": "disk"}},
     {"engine": "ninfer", "model_id": "Bonsai-2.5-Looped", "arm": "looped_t3", "context_size": 32768, "extra_env": {"NINFER_EXPERT_RESIDENCY": "device", "NINFER_NGRAM_RESIDENCY": "disk"}},
     {"engine": "tinycoder", "model_id": "Inkling-2-Mini", "arm": "inkling_gpu", "context_size": 32768, "extra_env": {"TINYCODER_INKLING_GPU": "1"}},
-    {"engine": "tinycoder", "model_id": "Qwen4-35B-A3B", "arm": "full_ctx_skip_check", "context_size": 32768, "extra_env": {}},
-    {"engine": "ik_llama", "model_id": "Qwen4-35B-A3B", "arm": "hybrid_no_rtr", "context_size": 32768, "extra_env": {"IK_N_CPU_MOE": "16"}},
+    {"engine": "tinycoder", "model_id": "Qwen4-35B-A3B-GSQ-RCO", "arm": "full_ctx_skip_check", "context_size": 32768, "extra_env": {}},
+    {"engine": "ik_llama", "model_id": "Qwen4-35B-A3B-GSQ-RCO", "arm": "hybrid_no_rtr", "context_size": 32768, "extra_env": {"IK_N_CPU_MOE": "16"}},
     {"engine": "exllamav3", "model_id": "Qwen3.5-27B-EXL3", "arm": "exl3_q8kv", "context_size": 32768, "extra_env": {"EXL3_CACHE_MODE": "Q8"}},
-    {"engine": "llama_cpp", "model_id": "Qwen4-35B-A3B", "arm": "ref_anchor", "context_size": 32768, "extra_env": {"LLAMA_N_CPU_MOE": "16"}},
+    {"engine": "llama_cpp", "model_id": "Qwen4-35B-A3B-GSQ-RCO", "arm": "ref_anchor", "context_size": 32768, "extra_env": {"LLAMA_N_CPU_MOE": "16"}},
 ]
 
 PHASE_B_WAVES: dict[str, list[dict[str, Any]]] = {
